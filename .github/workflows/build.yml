@@ -1,0 +1,63 @@
+name: Build llama.cpp Qwen4 DFlash2 (No AVX2)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows-vulkan:
+    runs-on: windows-2022
+    steps:
+      - name: Clone llama.cpp and checkout PR 33695
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git src
+          cd src
+          git fetch --depth 1 origin pull/33695/head:pr-33695
+          git checkout pr-33695
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+
+      - name: Configure CMake (Vulkan, No AVX2/FMA/F16C, No OpenSSL)
+        shell: pwsh
+        run: |
+          $cmakeArgs = @(
+            "-S", "src", "-B", "build",
+            "-G", "Visual Studio 17 2022", "-A", "x64",
+            "-DGGML_VULKAN=ON",
+            "-DGGML_NATIVE=OFF",
+            "-DGGML_CPU_ALL_VARIANTS=OFF",
+            "-DGGML_AVX=ON",
+            "-DGGML_AVX2=OFF",
+            "-DGGML_FMA=OFF",
+            "-DGGML_F16C=OFF",
+            "-DGGML_AVX512=OFF",
+            "-DLLAMA_OPENSSL=OFF",
+            "-DLLAMA_CURL=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DLLAMA_BUILD_TOOLS=ON",
+            "-DLLAMA_BUILD_SERVER=ON"
+          )
+          cmake @cmakeArgs
+
+      - name: Build llama-server
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target llama-server --parallel
+
+      - name: Collect binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/bin/Release/llama-server.exe dist/
+          Copy-Item build/bin/Release/*.dll dist/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-vulkan-noavx2
+          path: dist/*
