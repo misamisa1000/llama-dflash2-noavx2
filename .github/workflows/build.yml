@@ -6,39 +6,55 @@ on:
 jobs:
   build-windows-vulkan:
     runs-on: windows-2022
+
     steps:
-      - name: Clone llama.cpp and checkout PR 33695
+      - name: Checkout llama.cpp (PR #33695)
         shell: pwsh
         run: |
-          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git src
-          cd src
+          git init llama.cpp
+          cd llama.cpp
+          git remote add origin https://github.com/ggml-org/llama.cpp.git
           git fetch --depth 1 origin pull/33695/head:pr-33695
           git checkout pr-33695
 
-      - name: Install Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: latest
-
-      - name: Configure CMake (Vulkan, No AVX2/FMA/F16C, No OpenSSL)
+      - name: Install Vulkan SDK (1.4.357.0)
         shell: pwsh
         run: |
+          $VULKAN_VERSION = "1.4.357.0"
+          $installer = "$env:RUNNER_TEMP\VulkanSDK-Installer.exe"
+          curl.exe -fL -o $installer "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/windows/vulkansdk-windows-X64-$VULKAN_VERSION.exe"
+          $proc = Start-Process -FilePath $installer -ArgumentList "--accept-licenses --default-answer --confirm-command install" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Vulkan SDK installer failed with exit code $($proc.ExitCode)" }
+          $sdkDir = "C:\VulkanSDK\$VULKAN_VERSION"
+          if (-not (Test-Path "$sdkDir\Lib\vulkan-1.lib")) { throw "Missing vulkan-1.lib in $sdkDir" }
+          if (-not (Test-Path "$sdkDir\Include\vulkan\vulkan.h")) { throw "Missing vulkan.h in $sdkDir" }
+          if (-not (Test-Path "$sdkDir\Bin\glslc.exe")) { throw "Missing glslc.exe in $sdkDir" }
+          "VULKAN_SDK=$sdkDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$sdkDir\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Vulkan SDK verified at $sdkDir"
+
+      - name: Configure CMake (Vulkan, No AVX2/FMA/F16C/BMI2, No OpenSSL)
+        shell: pwsh
+        run: |
+          cd llama.cpp
           $cmakeArgs = @(
-            "-S", "src", "-B", "build",
-            "-G", "Visual Studio 17 2022", "-A", "x64",
+            "-B", "build",
+            "-DCMAKE_BUILD_TYPE=Release",
             "-DGGML_VULKAN=ON",
+            "-DVulkan_ROOT=$env:VULKAN_SDK",
             "-DGGML_NATIVE=OFF",
             "-DGGML_CPU_ALL_VARIANTS=OFF",
+            "-DGGML_SSE42=ON",
             "-DGGML_AVX=ON",
             "-DGGML_AVX2=OFF",
             "-DGGML_FMA=OFF",
             "-DGGML_F16C=OFF",
+            "-DGGML_BMI2=OFF",
             "-DGGML_AVX512=OFF",
             "-DLLAMA_OPENSSL=OFF",
             "-DLLAMA_CURL=OFF",
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
-            "-DLLAMA_BUILD_TOOLS=ON",
             "-DLLAMA_BUILD_SERVER=ON"
           )
           cmake @cmakeArgs
@@ -46,18 +62,19 @@ jobs:
       - name: Build llama-server
         shell: pwsh
         run: |
-          cmake --build build --config Release --target llama-server --parallel
+          cd llama.cpp
+          cmake --build build --config Release --target llama-server -j $env:NUMBER_OF_PROCESSORS
 
       - name: Collect binaries
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/bin/Release/llama-server.exe dist/
-          Copy-Item build/bin/Release/*.dll dist/ -ErrorAction SilentlyContinue
-          Get-ChildItem dist
+          Copy-Item "llama.cpp\build\bin\Release\*.exe" dist\ -Force
+          Copy-Item "llama.cpp\build\bin\Release\*.dll" dist\ -Force
+          Get-ChildItem dist\
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: llama-server-vulkan-noavx2
-          path: dist/*
+          path: dist/
